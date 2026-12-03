@@ -73,7 +73,7 @@ describe("Serving data", () => {
     await serveZarrData(authorizer, request, response);
     expect(response.status).toHaveBeenCalledWith(400);
     expect(response.send).toHaveBeenCalledWith(
-      "Invalid S3 URI format: s3://bucket. Expected format: s3://bucket/key",
+      "Invalid S3 URI format. Expected format: s3://bucket/key",
     );
   });
 

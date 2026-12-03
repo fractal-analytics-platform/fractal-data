@@ -3,6 +3,7 @@ Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` re
 # Unreleased
 
 - Bump `cache-manager` from v5 to v7 and bump `dotenv` from v16 to v18 (\#131).
+- Fix code-scanning alert about potential XSS vulnerability (\#137).
 
 # 0.6.4
 
