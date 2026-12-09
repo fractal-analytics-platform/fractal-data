@@ -41,7 +41,7 @@ export function getAnonymousMockedRequest(path: string) {
   return {
     method: "GET",
     path,
-    get: () => { },
+    get: () => {},
     range: () => undefined,
   } as unknown as Request;
 }
@@ -76,9 +76,7 @@ export function getMockedRequestWithRange(
   path: string,
   value: { start: number; end: number } | undefined,
 ) {
-  const rangeHeader = value
-    ? `bytes=${value.start}-${value.end}`
-    : undefined;
+  const rangeHeader = value ? `bytes=${value.start}-${value.end}` : undefined;
   return {
     method: "GET",
     path,
@@ -91,7 +89,7 @@ export function getMockedRequestWithMethod(path: string, method: string) {
   return {
     method,
     path,
-    get: () => { },
+    get: () => {},
     headers: {},
     range: () => undefined,
   } as unknown as Request;

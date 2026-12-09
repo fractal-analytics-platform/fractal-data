@@ -225,7 +225,8 @@ describe("Serving data", () => {
 
   it("Range request - s3", async () => {
     const { mockClient } = await import("aws-sdk-client-mock");
-    const { S3Client, GetObjectCommand, HeadObjectCommand } = await import("@aws-sdk/client-s3");
+    const { S3Client, GetObjectCommand, HeadObjectCommand } =
+      await import("@aws-sdk/client-s3");
     const { Readable } = await import("stream");
     const s3Mock = mockClient(S3Client);
 
@@ -273,14 +274,13 @@ describe("Serving data", () => {
 
   it("HEAD request - s3 uses HeadObject only, no GetObject", async () => {
     const { mockClient } = await import("aws-sdk-client-mock");
-    const { S3Client, GetObjectCommand, HeadObjectCommand } = await import(
-      "@aws-sdk/client-s3"
-    );
+    const { S3Client, GetObjectCommand, HeadObjectCommand } =
+      await import("@aws-sdk/client-s3");
     const s3Mock = mockClient(S3Client);
     s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 6 });
-    s3Mock.on(GetObjectCommand).rejects(
-      new Error("GetObject must not be called for HEAD requests"),
-    );
+    s3Mock
+      .on(GetObjectCommand)
+      .rejects(new Error("GetObject must not be called for HEAD requests"));
 
     const request = getMockedRequestWithMethod(`s3://bucket/key`, "HEAD");
     const response = getMockedResponse();
