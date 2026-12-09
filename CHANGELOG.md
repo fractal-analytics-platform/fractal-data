@@ -1,5 +1,17 @@
 Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` repository.
 
+# 0.6.4
+
+- Support Node 26 (\#124).
+- Bump `express` to 5.3.0 and bump `@types/express` to 5.0.6 (\#127).
+- Bump `eslint` to v10, add `@eslint/js`+`@eslint/eslintrc`+`globals` to `devDependencies` (#128).
+
+# 0.6.3
+
+- Drop Node 20 support (\#106).
+- Log version upon startup (\#113).
+- Fix `ERR_HTTP_HEADERS_SENT` in stream handling (\#115).
+
 # 0.6.2
 
 - Drop references to custom vizarr builds (\#103).
