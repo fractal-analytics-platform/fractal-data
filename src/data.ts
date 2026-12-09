@@ -73,8 +73,8 @@ async function getS3Client(): Promise<any> {
   try {
     const moduleName = "@aws-sdk/client-s3" as string;
     const mod: any = await import(moduleName);
-    const { NodeHttpHandler } =
-      (await import("@smithy/node-http-handler")) as any;
+    const handlerModuleName = "@smithy/node-http-handler" as string;
+    const { NodeHttpHandler }: any = await import(handlerModuleName);
     // Hard deadlines so no S3 call can hang the request handler:
     //   connectionTimeout — fail fast if S3 is unreachable
     //   requestTimeout    — fail fast if a socket goes silent mid-body
