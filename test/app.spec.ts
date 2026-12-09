@@ -269,7 +269,25 @@ describe("Serving data", () => {
     const authorizer = mockAuthorizer(true, true);
     await serveZarrData(authorizer, request, response);
     expect(response.status).toHaveBeenCalledWith(405);
-    expect(response.setHeader).toHaveBeenCalledWith("Allow", "GET, HEAD");
+    expect(response.setHeader).toHaveBeenCalledWith(
+      "Allow",
+      "GET, HEAD, OPTIONS",
+    );
+  });
+
+  it("OPTIONS request returns 204", async () => {
+    const request = getMockedRequestWithMethod(
+      `${tmpDir}/directory/foo`,
+      "OPTIONS",
+    );
+    const response = getMockedResponse();
+    const authorizer = mockAuthorizer(true, true);
+    await serveZarrData(authorizer, request, response);
+    expect(response.status).toHaveBeenCalledWith(204);
+    expect(response.setHeader).toHaveBeenCalledWith(
+      "Allow",
+      "GET, HEAD, OPTIONS",
+    );
   });
 
   it("HEAD request - s3 uses HeadObject only, no GetObject", async () => {

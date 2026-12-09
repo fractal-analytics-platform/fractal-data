@@ -108,11 +108,16 @@ export async function serveZarrData(
   res: Response,
 ) {
   try {
-    // Only GET and HEAD are supported. Anything else returns 405 immediately
-    // so the client never has to wait for a timeout on an unsupported method.
+    // This endpoint is read-only: GET and HEAD serve data, OPTIONS returns an
+    // empty 204 so CORS preflights keep working (e.g. when a reverse proxy
+    // adds the CORS headers), and any other method returns 405.
+    if (req.method === "OPTIONS") {
+      res.setHeader("Allow", "GET, HEAD, OPTIONS");
+      return res.status(204).end();
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       logger.info("Method not allowed: %s %s", req.method, req.path);
-      res.setHeader("Allow", "GET, HEAD");
+      res.setHeader("Allow", "GET, HEAD, OPTIONS");
       return res.status(405).send("Method Not Allowed").end();
     }
     const completePath = getValidPath(req);
