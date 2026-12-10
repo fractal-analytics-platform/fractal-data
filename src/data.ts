@@ -1,5 +1,7 @@
 import * as fs from "fs";
 import * as fsp from "fs/promises";
+import * as https from "https";
+import { pipeline } from "stream/promises";
 import type { Request, Response } from "express";
 import type { Ranges, Result as RangeParserResult } from "range-parser";
 import { getValidPath } from "./path.js";
@@ -18,6 +20,49 @@ class S3UnavailableError extends Error {
   }
 }
 
+type S3Error = {
+  name?: string;
+  message?: string;
+  $metadata?: {
+    httpStatusCode?: number;
+    requestId?: string;
+  };
+};
+
+function asS3Error(error: unknown): S3Error {
+  return typeof error === "object" && error !== null ? (error as S3Error) : {};
+}
+
+/**
+ * Pipe an S3 response body into an Express response using `stream/promises`
+ * `pipeline`, which guarantees the source (S3 socket) is destroyed if the
+ * destination (`res`) closes early — e.g. because the client aborted. Using
+ * bare `.pipe()` would leak sockets on client disconnects.
+ *
+ * Fire-and-forget: we intentionally do not await, so the request handler can
+ * return once headers are written. Errors are logged, not rethrown.
+ */
+function pipeS3BodyToResponse(
+  body: NodeJS.ReadableStream,
+  res: Response,
+  completePath: string,
+): void {
+  pipeline(body, res).catch((e) => {
+    // `pipeline` has already destroyed the source so the socket returns to
+    // the pool. All we do here is choose the right log level:
+    //   - ERR_STREAM_PREMATURE_CLOSE: client aborted (very common with vizarr
+    //     panning/zooming) — nothing to fix, keep quiet.
+    //   - anything else: real problem (S3 truncation, TLS reset, SDK read
+    //     error, etc.) — surface it.
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "ERR_STREAM_PREMATURE_CLOSE") {
+      logger.debug("Client aborted download for %s", completePath);
+    } else {
+      logger.warn("S3 stream error for %s: %s", completePath, e);
+    }
+  });
+}
+
 async function getS3Client(): Promise<any> {
   if (s3LoadAttempted) {
     if (!s3) throw new S3UnavailableError();
@@ -28,7 +73,28 @@ async function getS3Client(): Promise<any> {
   try {
     const moduleName = "@aws-sdk/client-s3" as string;
     const mod: any = await import(moduleName);
-    s3 = new mod.S3();
+    const handlerModuleName = "@smithy/node-http-handler" as string;
+    const { NodeHttpHandler }: any = await import(handlerModuleName);
+    // Hard deadlines so no S3 call can hang the request handler:
+    //   connectionTimeout — fail fast if S3 is unreachable
+    //   requestTimeout    — fail fast if a socket goes silent mid-body
+    // Both raise a `TimeoutError` (name === "TimeoutError") which the
+    // catch block below turns into a 504 Gateway Timeout response.
+    //
+    // keepAlive: false — every S3 request opens a fresh TCP+TLS
+    // connection. Slightly slower per request, but avoids the "dead
+    // keep-alive socket" trap where NAT/conntrack (K8s CNI, AWS NAT
+    // Gateway) silently drops idle connections after ~5 min. With
+    // keep-alive on, the Node HTTPS agent would keep reusing dead
+    // sockets and every subsequent request would time out on connect
+    // until the process is restarted.
+    s3 = new mod.S3({
+      requestHandler: new NodeHttpHandler({
+        connectionTimeout: 5_000,
+        requestTimeout: 10_000,
+        httpsAgent: new https.Agent({ keepAlive: false }),
+      }),
+    });
     return s3;
   } catch {
     s3 = null;
@@ -42,6 +108,18 @@ export async function serveZarrData(
   res: Response,
 ) {
   try {
+    // This endpoint is read-only: GET and HEAD serve data, OPTIONS returns an
+    // empty 204 so CORS preflights keep working (e.g. when a reverse proxy
+    // adds the CORS headers), and any other method returns 405.
+    if (req.method === "OPTIONS") {
+      res.setHeader("Allow", "GET, HEAD, OPTIONS");
+      return res.status(204).end();
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      logger.info("Method not allowed: %s %s", req.method, req.path);
+      res.setHeader("Allow", "GET, HEAD, OPTIONS");
+      return res.status(405).send("Method Not Allowed").end();
+    }
     const completePath = getValidPath(req);
     const is_s3 = completePath.startsWith("s3://");
     const validUser = await authorizer.isUserValid(req);
@@ -113,28 +191,73 @@ export async function serveZarrData(
       const key = s3Match[2];
 
       try {
-        const s3Response = await s3Client.getObject({
-          Bucket: bucket,
-          Key: key,
-        });
-        const objectSize = Number(s3Response.ContentLength);
-        const ranges = req.range(objectSize);
-        const options = getRangeOptions(ranges, objectSize, res);
-        // For range requests, fetch only the requested range from S3
-        if (options && "start" in options && "end" in options) {
-          const rangeResponse = await s3Client.getObject({
+        // HEAD: return headers only via a single S3 HeadObject.
+        if (req.method === "HEAD") {
+          const headResponse = await s3Client.headObject({
             Bucket: bucket,
             Key: key,
-            Range: `bytes=${options.start}-${options.end}`,
           });
-          const rangeStream = rangeResponse.Body as NodeJS.ReadableStream;
-          rangeStream.pipe(res);
-        } else {
-          //if range is invalid, get the whole object and returns 416
-          const s3Stream = s3Response.Body as NodeJS.ReadableStream;
-          s3Stream.pipe(res);
+          const objectSize = Number(headResponse.ContentLength);
+          res.setHeader("Content-Length", objectSize);
+          res.setHeader("Accept-Ranges", "bytes");
+          return res.status(200).end();
         }
-      } catch (s3Error) {
+
+        // GET with a Range header: we need the object size to validate the
+        // range and build the correct Content-Range response, so pay for an
+        // extra S3 HeadObject roundtrip first. Without a Range header, a
+        // single GetObject is enough (its ContentLength arrives with the
+        // response headers, and the body is streamed straight through so no
+        // socket is left holding an unread body).
+        const hasRangeHeader = Boolean(req.headers?.range);
+        if (hasRangeHeader) {
+          const headResponse = await s3Client.headObject({
+            Bucket: bucket,
+            Key: key,
+          });
+          const objectSize = Number(headResponse.ContentLength);
+          const ranges = req.range(objectSize);
+          const options = getRangeOptions(ranges, objectSize, res);
+          if (options && "start" in options && "end" in options) {
+            const rangeResponse = await s3Client.getObject({
+              Bucket: bucket,
+              Key: key,
+              Range: `bytes=${options.start}-${options.end}`,
+            });
+            pipeS3BodyToResponse(
+              rangeResponse.Body as NodeJS.ReadableStream,
+              res,
+              completePath,
+            );
+          } else {
+            // Range was unsatisfiable: getRangeOptions already set 416.
+            // Fall back to streaming the whole object (existing behavior).
+            const s3Response = await s3Client.getObject({
+              Bucket: bucket,
+              Key: key,
+            });
+            pipeS3BodyToResponse(
+              s3Response.Body as NodeJS.ReadableStream,
+              res,
+              completePath,
+            );
+          }
+        } else {
+          const s3Response = await s3Client.getObject({
+            Bucket: bucket,
+            Key: key,
+          });
+          const objectSize = Number(s3Response.ContentLength);
+          getRangeOptions(undefined, objectSize, res);
+          res.setHeader("Accept-Ranges", "bytes");
+          pipeS3BodyToResponse(
+            s3Response.Body as NodeJS.ReadableStream,
+            res,
+            completePath,
+          );
+        }
+      } catch (error) {
+        const s3Error = asS3Error(error);
         if (
           s3Error.name === "NoSuchKey" ||
           s3Error.$metadata?.httpStatusCode === 404
@@ -162,6 +285,18 @@ export async function serveZarrData(
             s3Error.$metadata?.requestId,
           );
           return res.status(401).send("Unauthorized - Expired token").end();
+        }
+        if (
+          s3Error.name === "TimeoutError" ||
+          s3Error.name === "RequestTimeout"
+        ) {
+          logger.error(
+            "S3 request timed out for %s (name=%s): %s",
+            completePath,
+            s3Error.name,
+            s3Error.message,
+          );
+          return res.status(504).send("Gateway Timeout").end();
         } else {
           logger.error(
             "Unexpected S3 error for %s (name=%s, statusCode=%s, requestId=%s): %s",

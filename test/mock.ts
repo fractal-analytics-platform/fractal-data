@@ -39,6 +39,7 @@ export function getMockedResponse() {
 
 export function getAnonymousMockedRequest(path: string) {
   return {
+    method: "GET",
     path,
     get: () => {},
     range: () => undefined,
@@ -47,6 +48,7 @@ export function getAnonymousMockedRequest(path: string) {
 
 export function getMockedRequestWithToken(path: string, token: string) {
   return {
+    method: "GET",
     path,
     get: (key: string) => {
       if (key === "Authorization") {
@@ -59,6 +61,7 @@ export function getMockedRequestWithToken(path: string, token: string) {
 
 export function getMockedRequestWithCookie(path: string, token: string) {
   return {
+    method: "GET",
     path,
     get: (key: string) => {
       if (key === "Cookie") {
@@ -73,8 +76,21 @@ export function getMockedRequestWithRange(
   path: string,
   value: { start: number; end: number } | undefined,
 ) {
+  const rangeHeader = value ? `bytes=${value.start}-${value.end}` : undefined;
   return {
+    method: "GET",
     path,
+    headers: rangeHeader ? { range: rangeHeader } : {},
     range: () => [value],
+  } as unknown as Request;
+}
+
+export function getMockedRequestWithMethod(path: string, method: string) {
+  return {
+    method,
+    path,
+    get: () => {},
+    headers: {},
+    range: () => undefined,
   } as unknown as Request;
 }
