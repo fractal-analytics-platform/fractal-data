@@ -1,5 +1,13 @@
 Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` repository.
 
+# Unreleased
+
+- Fix S3 socket leak on range requests (\#138).
+- Release S3 sockets when the client aborts (\#138).
+- Serve S3 `HEAD` requests with `HeadObject` (\#138).
+- Set S3 client timeouts (5 s connection, 10 s request) and disable keep-alive (\#138).
+- Return `405` for HTTP methods other than `GET`, `HEAD` and `OPTIONS`, and `204` for `OPTIONS` (\#138).
+
 # 0.6.4
 
 - Support Node 26 (\#124).

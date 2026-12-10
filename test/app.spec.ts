@@ -12,6 +12,7 @@ import {
   mockConfig,
   getAnonymousMockedRequest,
   getMockedRequestWithRange,
+  getMockedRequestWithMethod,
 } from "./mock";
 import * as fs from "fs";
 import os from "os";
@@ -187,13 +188,12 @@ describe("Serving data", () => {
     const { mockClient } = await import("aws-sdk-client-mock");
     const { S3Client, GetObjectCommand } = await import("@aws-sdk/client-s3");
     const { Readable } = await import("stream");
-    const { sdkStreamMixin } = await import("@smithy/core/serde");
     const s3Mock = mockClient(S3Client);
     const stream = new Readable();
     stream.push("012345");
     stream.push(null);
     s3Mock.on(GetObjectCommand).resolves({
-      Body: sdkStreamMixin(stream),
+      Body: stream,
       ContentLength: 6,
     });
 
@@ -225,34 +225,23 @@ describe("Serving data", () => {
 
   it("Range request - s3", async () => {
     const { mockClient } = await import("aws-sdk-client-mock");
-    const { S3Client, GetObjectCommand } = await import("@aws-sdk/client-s3");
+    const { S3Client, GetObjectCommand, HeadObjectCommand } =
+      await import("@aws-sdk/client-s3");
     const { Readable } = await import("stream");
-    const { sdkStreamMixin } = await import("@smithy/core/serde");
     const s3Mock = mockClient(S3Client);
 
-    let callCount = 0;
+    s3Mock.on(HeadObjectCommand).resolves({
+      ContentLength: 6,
+    });
     s3Mock.on(GetObjectCommand).callsFake(() => {
-      callCount++;
-      if (callCount === 1) {
-        // First call - no range, return full content
-        const stream1 = new Readable();
-        stream1.push("012345");
-        stream1.push(null);
-        return {
-          Body: sdkStreamMixin(stream1),
-          ContentLength: 6,
-        };
-      } else {
-        // Second call - with range
-        const stream2 = new Readable();
-        stream2.push("123");
-        stream2.push(null);
-        return {
-          Body: sdkStreamMixin(stream2),
-          ContentRange: "bytes 1-3/6",
-          ContentLength: 3,
-        };
-      }
+      const stream = new Readable();
+      stream.push("123");
+      stream.push(null);
+      return {
+        Body: stream,
+        ContentRange: "bytes 1-3/6",
+        ContentLength: 3,
+      };
     });
 
     const request = getMockedRequestWithRange(`s3://bucket/key`, {
@@ -269,6 +258,58 @@ describe("Serving data", () => {
     );
     expect(response.setHeader).toHaveBeenCalledWith("Content-Length", 3);
     await vi.waitUntil(() => response.body === "123");
+  });
+
+  it("Method not allowed", async () => {
+    const request = getMockedRequestWithMethod(
+      `${tmpDir}/directory/foo`,
+      "PUT",
+    );
+    const response = getMockedResponse();
+    const authorizer = mockAuthorizer(true, true);
+    await serveZarrData(authorizer, request, response);
+    expect(response.status).toHaveBeenCalledWith(405);
+    expect(response.setHeader).toHaveBeenCalledWith(
+      "Allow",
+      "GET, HEAD, OPTIONS",
+    );
+  });
+
+  it("OPTIONS request returns 204", async () => {
+    const request = getMockedRequestWithMethod(
+      `${tmpDir}/directory/foo`,
+      "OPTIONS",
+    );
+    const response = getMockedResponse();
+    const authorizer = mockAuthorizer(true, true);
+    await serveZarrData(authorizer, request, response);
+    expect(response.status).toHaveBeenCalledWith(204);
+    expect(response.setHeader).toHaveBeenCalledWith(
+      "Allow",
+      "GET, HEAD, OPTIONS",
+    );
+  });
+
+  it("HEAD request - s3 uses HeadObject only, no GetObject", async () => {
+    const { mockClient } = await import("aws-sdk-client-mock");
+    const { S3Client, GetObjectCommand, HeadObjectCommand } =
+      await import("@aws-sdk/client-s3");
+    const s3Mock = mockClient(S3Client);
+    s3Mock.on(HeadObjectCommand).resolves({ ContentLength: 6 });
+    s3Mock
+      .on(GetObjectCommand)
+      .rejects(new Error("GetObject must not be called for HEAD requests"));
+
+    const request = getMockedRequestWithMethod(`s3://bucket/key`, "HEAD");
+    const response = getMockedResponse();
+    const authorizer = mockAuthorizer(true, true);
+    await serveZarrData(authorizer, request, response);
+
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(response.setHeader).toHaveBeenCalledWith("Content-Length", 6);
+    expect(response.setHeader).toHaveBeenCalledWith("Accept-Ranges", "bytes");
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(1);
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0);
   });
 });
 
