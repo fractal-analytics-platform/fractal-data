@@ -1,18 +1,20 @@
 Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` repository.
 
-# Unreleased
+# 0.6.5 (unreleased)
 
 - Fix S3 socket leak on range requests (\#138).
 - Release S3 sockets when the client aborts (\#138).
 - Serve S3 `HEAD` requests with `HeadObject` (\#138).
 - Set S3 client timeouts (5 s connection, 10 s request) and disable keep-alive (\#138).
 - Return `405` for HTTP methods other than `GET`, `HEAD` and `OPTIONS`, and `204` for `OPTIONS` (\#138).
+- Bump `cache-manager` from v5 to v7 and bump `dotenv` from v16 to v18 (\#131).
+- Fix code-scanning alert about potential XSS vulnerability (\#137).
 
 # 0.6.4
 
 - Support Node 26 (\#124).
 - Bump `express` to 5.3.0 and bump `@types/express` to 5.0.6 (\#127).
-- Bump `eslint` to v10, add `@eslint/js`+`@eslint/eslintrc`+`globals` to `devDependencies` (#128).
+- Bump `eslint` to v10, add `@eslint/js`+`@eslint/eslintrc`+`globals` to `devDependencies` (\#128).
 
 # 0.6.3
 

@@ -179,21 +179,16 @@ export async function serveZarrData(
       }
 
       // get bucket and key from URI
-      let bucket: string = "";
-      let key: string = "";
-      try {
-        const s3Match = completePath.match(/^s3:\/\/([^/]+)\/(.+)$/);
-        if (!s3Match) {
-          const errorMsg = `Invalid S3 URI format: ${completePath}. Expected format: s3://bucket/key`;
-          logger.info(errorMsg);
-          return res.status(400).send(errorMsg).end();
-        }
-        bucket = s3Match[1];
-        key = s3Match[2];
-      } catch {
+      const s3Match = completePath.match(/^s3:\/\/([^/]+)\/(.+)$/);
+      if (!s3Match) {
         logger.info("Invalid S3 path: %s", completePath);
-        return res.status(400).send("Invalid S3 path").end();
+        return res
+          .status(400)
+          .send(`Invalid S3 URI format. Expected format: s3://bucket/key`)
+          .end();
       }
+      const bucket = s3Match[1];
+      const key = s3Match[2];
 
       try {
         // HEAD: return headers only via a single S3 HeadObject.
