@@ -88,7 +88,11 @@ async function getS3Client(): Promise<any> {
     // keep-alive on, the Node HTTPS agent would keep reusing dead
     // sockets and every subsequent request would time out on connect
     // until the process is restarted.
+    //
+    // followRegionRedirects — buckets outside AWS_REGION answer with a
+    // 301 PermanentRedirect; let the SDK retry in the bucket's region.
     s3 = new mod.S3({
+      followRegionRedirects: true,
       requestHandler: new NodeHttpHandler({
         connectionTimeout: 5_000,
         requestTimeout: 10_000,
