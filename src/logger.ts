@@ -1,19 +1,21 @@
 import { readFileSync } from "fs";
 import log4js, { Logger } from "log4js";
+import type { LoggingEvent } from "log4js";
 
 function getLayout(pattern: string) {
   return {
     type: "pattern",
     pattern,
     tokens: {
-      timestamp: function (logEvent) {
-        return logEvent.startTime
+      timestamp: function (logEvent: LoggingEvent) {
+        const date = logEvent.startTime;
+        return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
           .toISOString()
           .replace("T", " ")
           .replace("Z", "")
           .replace(".", ",");
       },
-      component: function (logEvent) {
+      component: function (logEvent: LoggingEvent) {
         return logEvent.context?.component || "general";
       },
     },
