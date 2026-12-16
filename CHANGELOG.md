@@ -1,6 +1,12 @@
 Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` repository.
 
+# 0.6.6
+
+- Same as `v0.6.5`, but build artifacts contain the correct version number.
+
 # 0.6.5
+
+> Warning: build artifacts for this version still use the previous version (`v0.6.4`).
 
 - Fix S3 socket leak on range requests (\#138).
 - Release S3 sockets when the client aborts (\#138).
