@@ -1,5 +1,9 @@
 Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` repository.
 
+# Unreleased
+
+- Emit logs in local timezone instead of UTC (\#144)
+
 # 0.6.6
 
 - Same as `v0.6.5`, but build artifacts contain the correct version number.
