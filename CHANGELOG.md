@@ -2,7 +2,7 @@ Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` re
 
 # 0.6.6 (unreleased)
 
-- Follow S3 region redirects, so buckets outside `AWS_REGION` no longer fail with `301 PermanentRedirect`.
+- Follow S3 region redirects, so buckets outside `AWS_REGION` no longer fail with `301 PermanentRedirect` (\#142).
 
 # 0.6.5
 
