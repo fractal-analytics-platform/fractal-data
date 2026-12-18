@@ -10,8 +10,18 @@ import { Authorizer } from "./authorizer.js";
 
 const logger = getLogger();
 
-let s3: any | null = null;
+// S3 support is optional: the AWS SDK is loaded lazily on the first S3
+// request. `createS3Client` stays null if the SDK is not installed.
+let createS3Client: ((region?: string) => any) | null = null;
 let s3LoadAttempted = false;
+// Client using the region from the environment (AWS_REGION / AWS profile).
+let defaultS3Client: any | null = null;
+// Region of the default client, for logs ("unset" if none is configured).
+let defaultRegion = "unset";
+// S3 client to use for each bucket: the default client, or a client for the
+// bucket's own region once S3 has redirected us there. Later requests then go
+// straight to the right region instead of paying a 301 each time.
+const bucketClients = new Map<string, any>();
 
 class S3UnavailableError extends Error {
   constructor() {
@@ -65,8 +75,8 @@ function pipeS3BodyToResponse(
 
 async function getS3Client(): Promise<any> {
   if (s3LoadAttempted) {
-    if (!s3) throw new S3UnavailableError();
-    return s3;
+    if (!defaultS3Client) throw new S3UnavailableError();
+    return defaultS3Client;
   }
   s3LoadAttempted = true;
 
@@ -88,17 +98,78 @@ async function getS3Client(): Promise<any> {
     // keep-alive on, the Node HTTPS agent would keep reusing dead
     // sockets and every subsequent request would time out on connect
     // until the process is restarted.
-    s3 = new mod.S3({
-      requestHandler: new NodeHttpHandler({
-        connectionTimeout: 5_000,
-        requestTimeout: 10_000,
-        httpsAgent: new https.Agent({ keepAlive: false }),
-      }),
-    });
-    return s3;
+    //
+    // Region redirects (buckets outside AWS_REGION answer with a 301
+    // PermanentRedirect) are handled by `withBucketClient`, not by the SDK's
+    // `followRegionRedirects`: the SDK retries in the right region but does
+    // not remember it, so every request would pay the 301 again.
+    createS3Client = (region?: string) =>
+      new mod.S3({
+        ...(region ? { region } : {}),
+        requestHandler: new NodeHttpHandler({
+          connectionTimeout: 5_000,
+          requestTimeout: 10_000,
+          httpsAgent: new https.Agent({ keepAlive: false }),
+        }),
+      });
+    defaultS3Client = createS3Client();
+    defaultRegion = await defaultS3Client.config.region().catch(() => "unset");
+    return defaultS3Client;
   } catch {
-    s3 = null;
+    createS3Client = null;
+    defaultS3Client = null;
     throw new S3UnavailableError();
+  }
+}
+
+/**
+ * Send an S3 request for `bucket`, using the client for the bucket's region.
+ *
+ * - Bucket already known: use its client.
+ * - First request to a bucket: use the default client.
+ * - S3 answers with a region redirect (301 + `x-amz-bucket-region` header):
+ *   create a client for that region, remember it for the bucket, retry once.
+ */
+async function withBucketClient(
+  bucket: string,
+  call: (client: any) => Promise<any>,
+): Promise<any> {
+  let client = bucketClients.get(bucket);
+  if (!client) {
+    client = defaultS3Client;
+    bucketClients.set(bucket, client);
+    logger.info(
+      "S3 bucket %s: first request sent to region %s",
+      bucket,
+      defaultRegion,
+    );
+  }
+  try {
+    return await call(client);
+  } catch (error) {
+    const e = error as S3Error & {
+      $response?: { headers?: Record<string, string> };
+    };
+    const region =
+      e.$metadata?.httpStatusCode === 301
+        ? e.$response?.headers?.["x-amz-bucket-region"]
+        : undefined;
+    // Not a redirect, or already redirected once: let the caller handle it.
+    if (!region || client !== defaultS3Client) throw error;
+    // Parallel first requests may all get redirected: create the regional
+    // client (and log) only once.
+    let regionalClient = bucketClients.get(bucket);
+    if (regionalClient === defaultS3Client) {
+      logger.info(
+        "S3 bucket %s: redirected from region %s to %s, caching it",
+        bucket,
+        defaultRegion,
+        region,
+      );
+      regionalClient = createS3Client!(region);
+      bucketClients.set(bucket, regionalClient);
+    }
+    return call(regionalClient);
   }
 }
 
@@ -165,9 +236,8 @@ export async function serveZarrData(
       });
       stream.pipe(res);
     } else {
-      let s3Client: any;
       try {
-        s3Client = await getS3Client();
+        await getS3Client();
       } catch (e) {
         if (e instanceof S3UnavailableError) {
           return res
@@ -193,10 +263,12 @@ export async function serveZarrData(
       try {
         // HEAD: return headers only via a single S3 HeadObject.
         if (req.method === "HEAD") {
-          const headResponse = await s3Client.headObject({
-            Bucket: bucket,
-            Key: key,
-          });
+          const headResponse = await withBucketClient(bucket, (s3) =>
+            s3.headObject({
+              Bucket: bucket,
+              Key: key,
+            }),
+          );
           const objectSize = Number(headResponse.ContentLength);
           res.setHeader("Content-Length", objectSize);
           res.setHeader("Accept-Ranges", "bytes");
@@ -211,19 +283,23 @@ export async function serveZarrData(
         // socket is left holding an unread body).
         const hasRangeHeader = Boolean(req.headers?.range);
         if (hasRangeHeader) {
-          const headResponse = await s3Client.headObject({
-            Bucket: bucket,
-            Key: key,
-          });
+          const headResponse = await withBucketClient(bucket, (s3) =>
+            s3.headObject({
+              Bucket: bucket,
+              Key: key,
+            }),
+          );
           const objectSize = Number(headResponse.ContentLength);
           const ranges = req.range(objectSize);
           const options = getRangeOptions(ranges, objectSize, res);
           if (options && "start" in options && "end" in options) {
-            const rangeResponse = await s3Client.getObject({
-              Bucket: bucket,
-              Key: key,
-              Range: `bytes=${options.start}-${options.end}`,
-            });
+            const rangeResponse = await withBucketClient(bucket, (s3) =>
+              s3.getObject({
+                Bucket: bucket,
+                Key: key,
+                Range: `bytes=${options.start}-${options.end}`,
+              }),
+            );
             pipeS3BodyToResponse(
               rangeResponse.Body as NodeJS.ReadableStream,
               res,
@@ -232,10 +308,12 @@ export async function serveZarrData(
           } else {
             // Range was unsatisfiable: getRangeOptions already set 416.
             // Fall back to streaming the whole object (existing behavior).
-            const s3Response = await s3Client.getObject({
-              Bucket: bucket,
-              Key: key,
-            });
+            const s3Response = await withBucketClient(bucket, (s3) =>
+              s3.getObject({
+                Bucket: bucket,
+                Key: key,
+              }),
+            );
             pipeS3BodyToResponse(
               s3Response.Body as NodeJS.ReadableStream,
               res,
@@ -243,10 +321,12 @@ export async function serveZarrData(
             );
           }
         } else {
-          const s3Response = await s3Client.getObject({
-            Bucket: bucket,
-            Key: key,
-          });
+          const s3Response = await withBucketClient(bucket, (s3) =>
+            s3.getObject({
+              Bucket: bucket,
+              Key: key,
+            }),
+          );
           const objectSize = Number(s3Response.ContentLength);
           getRangeOptions(undefined, objectSize, res);
           res.setHeader("Accept-Ranges", "bytes");

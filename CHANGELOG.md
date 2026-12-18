@@ -1,5 +1,9 @@
 Note: Numbers like (#123) point to closed Pull Requests on the `fractal-data` repository.
 
+# 0.6.6 (unreleased)
+
+- Follow S3 region redirects, so buckets outside `AWS_REGION` no longer fail with `301 PermanentRedirect`; each bucket's region is cached, so only the first request to it pays the redirect (\#142).
+
 # 0.6.5
 
 - Fix S3 socket leak on range requests (\#138).

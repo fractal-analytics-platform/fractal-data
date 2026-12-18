@@ -206,6 +206,46 @@ describe("Serving data", () => {
     expect(response.body).toBe("012345");
   });
 
+  it("Read file request - s3 bucket in another region", async () => {
+    // The bucket lives in eu-north-1: any client in another region gets a
+    // 301 redirect. The first request pays the redirect, the second one goes
+    // straight to eu-north-1 thanks to the cached bucket region.
+    const { mockClient } = await import("aws-sdk-client-mock");
+    const { S3Client, GetObjectCommand } = await import("@aws-sdk/client-s3");
+    const { Readable } = await import("stream");
+    const s3Mock = mockClient(S3Client);
+    const calledRegions: (string | undefined)[] = [];
+    s3Mock.on(GetObjectCommand).callsFake(async (_input, getClient) => {
+      const region = await getClient()
+        .config.region()
+        .catch(() => undefined);
+      calledRegions.push(region);
+      if (region !== "eu-north-1") {
+        throw Object.assign(new Error("PermanentRedirect"), {
+          name: "PermanentRedirect",
+          $metadata: { httpStatusCode: 301 },
+          $response: { headers: { "x-amz-bucket-region": "eu-north-1" } },
+        });
+      }
+      const stream = new Readable();
+      stream.push("012345");
+      stream.push(null);
+      return { Body: stream, ContentLength: 6 };
+    });
+
+    const authorizer = mockAuthorizer(true, true);
+    for (let i = 0; i < 2; i++) {
+      const request = getAnonymousMockedRequest(`s3://redirect-bucket/key`);
+      const response = getMockedResponse();
+      await serveZarrData(authorizer, request, response);
+      await vi.waitUntil(() => response.body === "012345");
+    }
+    // 1st request: redirect + retry in eu-north-1. 2nd request: direct.
+    expect(calledRegions).toHaveLength(3);
+    expect(calledRegions[0]).not.toBe("eu-north-1");
+    expect(calledRegions.slice(1)).toEqual(["eu-north-1", "eu-north-1"]);
+  });
+
   it("Range request", async () => {
     const request = getMockedRequestWithRange(`${tmpDir}/directory/foo`, {
       start: 1,
